@@ -71,6 +71,21 @@ export const toolDeclarations: ToolDecl[] = [
       required: ["symbol"],
     },
   },
+  {
+    name: "news_headlines",
+    description:
+      "Get the latest news headlines from Google News (India). Use when the user asks for news, today's headlines, or news about a topic.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: {
+          type: "STRING",
+          description: "Optional topic or keywords, e.g. 'cricket', 'stock market', 'Delhi'. Leave empty for top headlines.",
+        },
+        count: { type: "INTEGER", description: "How many headlines (1-10). Default 5." },
+      },
+    },
+  },
 ];
 
 export async function runTool(name: string, args: any, ctx: ToolContext): Promise<unknown> {
@@ -92,6 +107,8 @@ export async function runTool(name: string, args: any, ctx: ToolContext): Promis
         return await youtubeComments(ctx, args ?? {});
       case "stock_quote":
         return await stockQuote(String(args?.symbol ?? ""));
+      case "news_headlines":
+        return await newsHeadlines(args ?? {});
       default:
         return { error: `Unknown tool: ${name}` };
     }
@@ -249,6 +266,62 @@ async function youtubeComments(ctx: ToolContext, args: any) {
   }
 
   return { comments };
+}
+
+function decodeXml(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseRss(xml: string, limit: number) {
+  const items: any[] = [];
+  const re = /<item>([\s\S]*?)<\/item>/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(xml)) !== null && items.length < limit) {
+    const block = m[1];
+    const pick = (tag: string) => {
+      const r = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`).exec(block);
+      return r ? decodeXml(r[1]) : "";
+    };
+
+    const title = pick("title");
+    if (!title) continue;
+
+    items.push({
+      title,
+      source: pick("source") || null,
+      publishedAt: pick("pubDate") || null,
+      link: pick("link") || null,
+    });
+  }
+
+  return items;
+}
+
+async function newsHeadlines(args: any) {
+  const count = Math.min(10, Math.max(1, Number(args.count) || 5));
+  const query = String(args.query ?? "").trim();
+
+  const url = query
+    ? `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=hi-IN&gl=IN&ceid=IN:hi`
+    : "https://news.google.com/rss?hl=hi-IN&gl=IN&ceid=IN:hi";
+
+  const res = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!res.ok) return { error: `Google News ${res.status} — headlines nahi mile.` };
+
+  const xml = await res.text();
+  const headlines = parseRss(xml, count);
+  if (!headlines.length) return { error: "Koi headline nahi mila." };
+
+  return { topic: query || "top headlines (India)", headlines };
 }
 
 async function stockQuote(symbol: string) {
