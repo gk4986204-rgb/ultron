@@ -82,8 +82,21 @@ export const toolDeclarations: ToolDecl[] = [
           type: "STRING",
           description: "Optional topic or keywords, e.g. 'cricket', 'stock market', 'Delhi'. Leave empty for top headlines.",
         },
-        count: { type: "INTEGER", description: "How many headlines (1-10). Default 5." },
+        count: { type: "INTEGER", description: "How many headlines (1-10). Default 8." },
       },
+    },
+  },
+  {
+    name: "web_search",
+    description:
+      "Search the web for current information, tips, trends and ideas — e.g. how to make videos viral, best captions, trending topics, product info. Use whenever the answer needs fresh info from the internet.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        query: { type: "STRING", description: "Search query, e.g. 'best instagram reel captions 2026'." },
+        count: { type: "INTEGER", description: "How many results (1-8). Default 5." },
+      },
+      required: ["query"],
     },
   },
 ];
@@ -109,6 +122,8 @@ export async function runTool(name: string, args: any, ctx: ToolContext): Promis
         return await stockQuote(String(args?.symbol ?? ""));
       case "news_headlines":
         return await newsHeadlines(args ?? {});
+      case "web_search":
+        return await webSearch(args ?? {});
       default:
         return { error: `Unknown tool: ${name}` };
     }
@@ -306,8 +321,54 @@ function parseRss(xml: string, limit: number) {
   return items;
 }
 
+function stripTags(s: string): string {
+  return decodeXml(s.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+function ddgLink(href: string): string {
+  const m = /uddg=([^&]+)/.exec(href);
+  if (m) {
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return href;
+    }
+  }
+  return href.startsWith("//") ? "https:" + href : href;
+}
+
+async function webSearch(args: any) {
+  const query = String(args.query ?? "").trim();
+  if (!query) return { error: "query chahiye." };
+
+  const count = Math.min(8, Math.max(1, Number(args.count) || 5));
+
+  const res = await fetch("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(query), {
+    headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" },
+  });
+
+  if (!res.ok) return { error: `Web search ${res.status} — results nahi mile.` };
+
+  const html = await res.text();
+
+  const titleMatches = [
+    ...html.matchAll(/<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g),
+  ];
+  const snippetMatches = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)];
+
+  const results = titleMatches.slice(0, count).map((m, i) => ({
+    title: stripTags(m[2]),
+    url: ddgLink(m[1]),
+    snippet: snippetMatches[i] ? stripTags(snippetMatches[i][1]) : "",
+  }));
+
+  if (!results.length) return { error: "Koi result nahi mila." };
+
+  return { query, results };
+}
+
 async function newsHeadlines(args: any) {
-  const count = Math.min(10, Math.max(1, Number(args.count) || 5));
+  const count = Math.min(10, Math.max(1, Number(args.count) || 8));
   const query = String(args.query ?? "").trim();
 
   const url = query
